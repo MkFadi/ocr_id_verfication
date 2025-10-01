@@ -1,0 +1,12 @@
+# Webframework für das Backend (REST + WebSocket).
+fastapi==0.115.0
+# ASGI-Server, um FastAPI laufen zu lassen.
+uvicorn[standard]==0.30.6
+#Datenmodelle & Validierung (z. B. ClientMessage, Config).
+pydantic==2.9.2
+# Multipart/form-Daten für Datei-Uploads.
+python-multipart==0.0.9
+# Logging-Bibliothek für das Backend.
+loguru==0.7.2
+# WebSocket-kommunikation für das Backend (client-Backend-Kommunikation)
+websockets==12.0
