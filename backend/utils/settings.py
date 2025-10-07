@@ -1,7 +1,7 @@
 from pydantic import BaseModel
 
 class Thresholds(BaseModel):
-    quality_min: float = 0.6
+    quality_min: float = 0.3
     face_match_min: float = 0.4
     hologram_min_changes: int = 3
 

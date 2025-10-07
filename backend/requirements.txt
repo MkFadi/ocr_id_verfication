@@ -1,12 +1,29 @@
-# Webframework für das Backend (REST + WebSocket).
+# Webframework für das Backend (REST + WebSocket)
 fastapi==0.115.0
-# ASGI-Server, um FastAPI laufen zu lassen.
 uvicorn[standard]==0.30.6
-#Datenmodelle & Validierung (z. B. ClientMessage, Config).
+
+# Datenmodelle & Validierung
 pydantic==2.9.2
-# Multipart/form-Daten für Datei-Uploads.
 python-multipart==0.0.9
-# Logging-Bibliothek für das Backend.
+
+# Bildverarbeitung
+opencv-python==4.6.0.66
+numpy==1.24.4
+Pillow==10.4.0
+imutils==0.5.4
+
+# OCR für Ausweise
+paddleocr==2.7.0.3
+# Hinweis: paddlepaddle muss separat installiert werden (siehe README)
+# python -m pip install paddlepaddle==3.0.0 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
+
+# Logging
 loguru==0.7.2
-# WebSocket-kommunikation für das Backend (client-Backend-Kommunikation)
+
+# WebSocket Kommunikation
 websockets==12.0
+
+# Gesichtserkennung (DeepFace + TensorFlow)
+deepface==0.0.93
+tensorflow==2.15.0
+protobuf<5

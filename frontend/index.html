@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OCR Verifikation</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header>
+    <h1>Personalausweis-Verifikation</h1>
+  </header>
+
+  <main class="grid">
+    <section>
+      <h2>Live-Scan</h2>
+
+      <div class="video-wrap">
+        <video id="cam" autoplay playsinline muted></video>
+      </div>
+
+      <div class="actions">
+        <button id="btn-start">Webcam starten</button>
+        <button id="btn-live">Live-Qualität starten</button>
+        <button id="btn-stop">Stop</button>
+        <button id="btn-scan">Frame senden (Dokument)</button>
+      </div>
+
+      <div class="status">
+        <p><strong>Status:</strong> <span id="status-text">–</span></p>
+        <p><strong>Qualität:</strong> <span id="quality">–</span></p>
+        <p><strong>Hinweise:</strong> <span id="issues">–</span></p>
+        <p class="hint" id="instruction">Halten Sie den Personalausweis ruhig vor die Kamera.</p>
+        <progress id="progress" max="1" value="0"></progress>
+      </div>
+    </section>
+
+    <section>
+      <h2>Erkannte Felder</h2>
+      <form class="fields">
+        <label>Nachname <input id="nachname" /></label>
+        <label>Vorname(n) <input id="vornamen" /></label>
+        <label>Geburtsdatum <input id="geburtsdatum" /></label>
+        <label>Geburtsort <input id="geburtsort" /></label>
+        <label>Ausweisnummer <input id="ausweisnummer" /></label>
+        <label>Gültig bis <input id="gueltig_bis" /></label>
+        <label>Staatsangehörigkeit <input id="staatsangehoerigkeit" /></label>
+      </form>
+
+      <div class="photo">
+        <h3>Ausweisfoto</h3>
+        <img id="id-photo" alt="Ausweisfoto" />
+      </div>
+    </section>
+  </main>
+
+  <!-- Nur EIN Script, als ES-Module -->
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
