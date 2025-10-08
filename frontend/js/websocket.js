@@ -3,10 +3,10 @@ let ws;
 
 export function establishWebSocket(url, onMessage, onOpen, onError, onClose) {
   ws = new WebSocket(url);
-  ws.onopen    = () => onOpen?.();
-  ws.onmessage = e => { try { onMessage?.(JSON.parse(e.data)); } catch (err) { console.error(err); } };
-  ws.onerror   = e => onError?.(e);
-  ws.onclose   = () => onClose?.();
+  ws.onopen    = () => { console.log("[WS] open", url); onOpen?.(); };
+  ws.onmessage = e => { try { const m = JSON.parse(e.data); console.log("[WS] <-", m.type); onMessage?.(m); } catch (err) { console.error("[WS] parse error", err); } };
+  ws.onerror   = e => { console.error("[WS] error", e); onError?.(e); };
+  ws.onclose   = () => { console.log("[WS] close"); onClose?.(); };
   return ws;
 }
 
@@ -17,12 +17,14 @@ export function establishWebSocket(url, onMessage, onOpen, onError, onClose) {
  */
 export function sendImageFrame(base64, captureMode = "document") {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify({
+  const payload = {
     type: "image",
     data: base64,
     timestamp: Date.now(),
     metadata: { captureMode }
-  }));
+  };
+  console.log("[WS] -> image", captureMode, base64 ? base64.length : 0);
+  ws.send(JSON.stringify(payload));
 }
 
 // optional: ping zum Verbindungscheck

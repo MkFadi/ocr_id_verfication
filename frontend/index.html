@@ -12,11 +12,24 @@
   </header>
 
   <main class="grid">
+    <!-- ====== Kamera & Scan ====== -->
     <section>
       <h2>Live-Scan</h2>
 
       <div class="video-wrap">
         <video id="cam" autoplay playsinline muted></video>
+
+        <!-- Overlay exakt im ID-1-Verhältnis -->
+        <div id="id-overlay" aria-hidden="true">
+          <svg id="id-card-guide" viewBox="0 0 856 540" preserveAspectRatio="xMidYMid meet">
+            <rect x="4" y="4" width="848" height="532" rx="12" ry="12"
+                  fill="rgba(0,230,118,0.10)" stroke="#00e676" stroke-width="4"/>
+            <line x1="33.333%" y1="0" x2="33.333%" y2="100%" stroke="#00e676" stroke-width="2" opacity=".9"/>
+            <line x1="66.666%" y1="0" x2="66.666%" y2="100%" stroke="#00e676" stroke-width="2" opacity=".9"/>
+            <line x1="0" y1="33.333%" x2="100%" y2="33.333%" stroke="#00e676" stroke-width="2" opacity=".9"/>
+            <line x1="0" y1="66.666%" x2="100%" y2="66.666%" stroke="#00e676" stroke-width="2" opacity=".9"/>
+          </svg>
+        </div>
       </div>
 
       <div class="actions">
@@ -24,6 +37,8 @@
         <button id="btn-live">Live-Qualität starten</button>
         <button id="btn-stop">Stop</button>
         <button id="btn-scan">Frame senden (Dokument)</button>
+        <!-- optional: Zielordner schon vorab wählen -->
+        <button id="btn-choose-dir" title="Zielordner für lokale Kopien wählen">Ziel-Ordner</button>
       </div>
 
       <div class="status">
@@ -35,6 +50,25 @@
       </div>
     </section>
 
+    <!-- ====== 💠 Hologramm-Test ====== -->
+    <section>
+      <h2>Hologramm-Prüfung</h2>
+
+      <p id="debug-info" style="font-family: monospace; font-size: 0.9em; color: #888;">–</p>
+      <p class="hint">Kippe den Ausweis langsam nach links/rechts und leicht auf/ab. Die Kamera erkennt die Glanzänderungen des Hologramms.</p>
+
+      <div class="actions">
+        <button id="btn-holo-start">Hologramm prüfen</button>
+        <button id="btn-holo-stop">Stop</button>
+      </div>
+
+      <div class="status">
+        <p><strong>Hologramm-Status:</strong> <span id="holo-status">–</span></p>
+        <progress id="holo-progress" max="1" value="0"></progress>
+      </div>
+    </section>
+
+    <!-- ====== OCR-Ergebnisse ====== -->
     <section>
       <h2>Erkannte Felder</h2>
       <form class="fields">

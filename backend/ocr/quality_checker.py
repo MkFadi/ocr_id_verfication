@@ -8,12 +8,29 @@ class quality_checker:
 
     def _b64_to_bgr(self, b64_str: str):
         """
-        Hilfsfunktion: Base64 -> OpenCV BGR-Array
+        Hilfsfunktion: Base64 -> OpenCV BGR-Array.
+        Robust gegen leere/nicht-bildhafte Strings (z. B. "data:," für Reset).
         """
-        img_bytes = base64.b64decode(b64_str.split(",")[-1])
-        arr = np.frombuffer(img_bytes, dtype=np.uint8)
-        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        return bgr
+        try:
+            if not b64_str:
+                return None
+            # "data:...;base64,XXXX" → nur den Payload nehmen
+            if "," in b64_str:
+                payload = b64_str.split(",", 1)[1]
+            else:
+                payload = b64_str
+            if not payload.strip():
+                return None
+            img_bytes = base64.b64decode(payload)
+            if not img_bytes:
+                return None
+            arr = np.frombuffer(img_bytes, dtype=np.uint8)
+            if arr.size == 0:
+                return None
+            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            return bgr
+        except Exception:
+            return None
 
     def check_image_quality(self, b64_image: str) -> Tuple[bool, float, List[str], np.ndarray]:
         """
@@ -60,6 +77,6 @@ class quality_checker:
         quality = 0.35 * sharp_score + 0.25 * bright_score + 0.25 * contrast_score + 0.15 * motion_score
 
         # stable wenn Score >= 0.6 und nicht zu viele Probleme
-        is_stable = quality >= 0.6 and len(issues) <= 1
+        is_stable = quality >= 0.45 and len(issues) <= 1
 
         return is_stable, float(quality), issues, bgr

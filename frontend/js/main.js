@@ -1,101 +1,163 @@
+// frontend/js/main.js
 import { initWebcam, captureFrameAsBase64 } from "./webcam.js";
 import { establishWebSocket, sendImageFrame } from "./websocket.js";
 
-// DOM
+// ---------- DOM ----------
 const $ = (sel) => document.querySelector(sel);
-const video      = $("#cam");
-const statusText = $("#status-text");
-const qualityEl  = $("#quality");
-const issuesEl   = $("#issues");
-const instrEl    = $("#instruction");
-const progressEl = $("#progress");
-const idPhoto    = $("#id-photo");
-const btnStart = $("#btn-start");
-const btnScan  = $("#btn-scan");
-const btnLive  = $("#btn-live");
-const btnStop  = $("#btn-stop");
 
-// State
+const video       = $("#cam");
+const statusText  = $("#status-text");
+const qualityEl   = $("#quality");
+const issuesEl    = $("#issues");
+const instrEl     = $("#instruction");
+const progressEl  = $("#progress");
+const idPhoto     = $("#id-photo");
+
+const overlay     = $("#id-card-guide");   // grüner SVG-Rahmen
+const overlayWrap = $("#id-overlay");      // Overlay-Container (liegt über dem Video)
+const videoWrap   = document.querySelector(".video-wrap");
+
+const btnStart      = $("#btn-start");
+const btnScan       = $("#btn-scan");
+const btnLive       = $("#btn-live");
+const btnStop       = $("#btn-stop");
+const btnHoloStart  = $("#btn-holo-start");
+const btnHoloStop   = $("#btn-holo-stop");
+
+const holoProg      = $("#holo-progress");
+const holoStatus    = $("#holo-status");
+const debugInfo     = $("#debug-info");
+
+// ---------- State ----------
 let ws;
-let liveTimer = null;
 let isStarting = false;
+let liveTimer = null;
 let isLive = false;
 let isScanning = false;
+let holoTimer = null;
+let isHolo = false;
 
-function isWsOpen(){
-  return ws && ws.readyState === WebSocket.OPEN;
+// ---------- Helpers ----------
+const isWsOpen = () => ws && ws.readyState === WebSocket.OPEN;
+
+const setStatus  = (t) => { if (statusText) statusText.textContent = t; };
+const setQuality = (q) => { if (qualityEl)  qualityEl.textContent = (q ?? "–"); };
+const setIssues  = (arr)=> { if (issuesEl)  issuesEl.textContent = Array.isArray(arr) ? arr.join(", ") : "–"; };
+const setInstr   = (t) => { if (instrEl)    instrEl.textContent = t; };
+const setHoloProgress = (p) => { if (holoProg) holoProg.value = Math.max(0, Math.min(1, p ?? 0)); };
+const setHoloStatus   = (t) => { if (holoStatus) holoStatus.textContent = t; };
+const setDebug        = (t) => { if (debugInfo)  debugInfo.textContent = t; };
+
+// Debug-Overlay (rot) um den berechneten Crop zu visualisieren
+let dbgEl = null;
+function showDebugBox(rect) {
+  if (!videoWrap) return;
+  if (!dbgEl) {
+    dbgEl = document.createElement("div");
+    dbgEl.style.position = "absolute";
+    dbgEl.style.border = "2px solid red";
+    dbgEl.style.pointerEvents = "none";
+    dbgEl.style.zIndex = "10";
+    videoWrap.appendChild(dbgEl);
+  }
+  const vrect = video.getBoundingClientRect();
+  dbgEl.style.left   = (rect.leftPx + vrect.left - vrect.left) + "px";
+  dbgEl.style.top    = (rect.topPx  + vrect.top  - vrect.top)  + "px";
+  dbgEl.style.width  = rect.widthPx + "px";
+  dbgEl.style.height = rect.heightPx + "px";
 }
 
-// UI helpers
-function setStatus(t){ statusText.textContent = t; }
-function setQuality(q){ qualityEl.textContent = q ?? "–"; }
-function setIssues(arr){ issuesEl.textContent = Array.isArray(arr) ? arr.join(", ") : "–"; }
-
-// WS Handler
+// ---------- WS Message Handler ----------
 function onMessage(msg){
   if (msg.type === "quality_update") {
     const d = msg.data || {};
     setStatus(d.is_stable ? "stabil" : "instabil");
-    setQuality((d.ema ?? d.score).toFixed(2));
+    const q = Number((d.ema ?? d.score) || 0);
+    setQuality(q.toFixed(2));
     setIssues(d.issues || []);
-    if (progressEl) progressEl.value = Math.min(1, (d.ema ?? d.score));
+    if (progressEl) progressEl.value = Math.min(1, q);
     return;
   }
-  if (msg.type === "document_candidate" && msg.data?.ready_for_ocr) {
-    instrEl.textContent = "Stabil erkannt – jetzt scannen";
-    return;
-  }
+
   if (msg.type === "verification_status") {
     const d = msg.data || {};
     setStatus(d.status || "–");
     setQuality(d.quality ?? "–");
     setIssues(d.issues || []);
-    // ensure next scans are allowed even if backend didn't run OCR
     isScanning = false;
     return;
   }
+
   if (msg.type === "ocr_result") {
     const d = msg.data || {};
-    setStatus(d.status || "–");
+    setStatus("OCR success");
     setQuality(d.quality ?? "–");
     setIssues([]);
     const f = d.fields || {};
     Object.keys(f).forEach(k => { const el = $("#"+k); if (el) el.value = f[k]; });
-    if (d.photo) idPhoto.src = d.photo;
-    // allow next scans
+    if (d.photo && idPhoto) idPhoto.src = d.photo;
+    setInstr("OCR fertig. Jetzt Hologramm prüfen.");
     isScanning = false;
     return;
   }
+
+  if (msg.type === "hologram_update") {
+    const d = msg.data || {};
+    setHoloProgress(d.progress ?? 0);
+    setHoloStatus(`Änderungen: ${d.changes ?? 0}/${d.needed ?? "–"}`);
+    setDebug(
+      `spec=${(d.spec_area_ratio??0).toFixed(3)} | Δxor=${(d.xor_ratio??0).toFixed(3)} | ` +
+      `Δhsv=${(d.hsv_shift??0).toFixed(2)} | IoU=${(d.overlap_iou??0).toFixed(2)} | ` +
+      `sharp=${(d.sharpness??0).toFixed(0)} | ${d.filter?('filter='+d.filter): (d.changed?'changed':'-')}`
+    );
+    return;
+  }
+
+  if (msg.type === "hologram_result") {
+    const d = msg.data || {};
+    stopHologram();
+    setHoloProgress(1);
+    setHoloStatus(d.message || "Hologramm erkannt");
+    setInstr("Hologramm OK. (Weiter mit Face-Match)");
+    setDebug?.("DONE");
+    return;
+  }
+
   if (msg.type === "error") {
     setStatus("error");
     setIssues([msg.data?.error || "unknown_error"]);
-    // unblock any pending scan
     isScanning = false;
-  }
-  
-  if (msg.type === "pong") {
-    console.log("[WS] pong", msg.data);
+    setDebug?.(`ERROR: ${msg.data?.error || "unknown"}`);
     return;
   }
 
-
+  if (msg.type === "pong") return;
 }
 
-// Start
+// ---------- Verbindung / Kamera ----------
 async function start(){
   try {
     if (isStarting) return;
-    // If already connected, just update status
     if (isWsOpen()) { setStatus("verbunden"); return; }
+
     isStarting = true;
     setStatus("öffne Kamera…");
     await initWebcam(video);
+
     ws = establishWebSocket(
       "ws://localhost:8000/ws",
       onMessage,
-      () => { setStatus("verbunden"); isStarting = false; },
-      () => { setStatus("ws_error"); isStarting = false; },
-      () => { setStatus("ws_closed"); stopLive(); isLive = false; isScanning = false; ws = null; }
+      () => { setStatus("verbunden"); isStarting = false; setInstr("Bereit für Live oder Scan."); },
+      (e) => { console.error(e); setStatus("ws_error"); isStarting = false; },
+      () => {
+        setStatus("ws_closed");
+        stopLive();
+        stopHologram();
+        isLive = false;
+        isScanning = false;
+        isHolo = false;
+        ws = null;
+      }
     );
   } catch (e) {
     console.error(e);
@@ -105,35 +167,147 @@ async function start(){
   }
 }
 
-// Live senden (ganzer Frame)
+// ---------- Live-Qualität ----------
 function startLive(intervalMs = 400){
   if (!isWsOpen()) { setStatus("Keine Verbindung!"); return; }
   if (isLive) return;
   if (liveTimer) clearInterval(liveTimer);
+
   isLive = true;
   liveTimer = setInterval(() => {
-    const b64 = captureFrameAsBase64(video, 0.8);
+    const b64 = captureFrameAsBase64(video, 0.8); // GANZES Bild (nur Qualität)
     sendImageFrame(b64, "document_live");
   }, intervalMs);
 }
+
 function stopLive(){
   if (liveTimer){ clearInterval(liveTimer); liveTimer = null; }
   isLive = false;
 }
 
-// Buttons
-btnStart?.addEventListener("click", start);
-btnLive ?.addEventListener("click", () => startLive(400));
-btnStop ?.addEventListener("click", () => stopLive());
-btnScan ?.addEventListener("click", () => {
-  if (!isWsOpen()) { setStatus("Keine Verbindung!"); return; }
-  if (isScanning) { setStatus("busy…"); return; }
-  isScanning = true;
-  // optional: pausiert Live während des Scans
+// ---------- Hologramm Live ----------
+async function startHologram(intervalMs = 220){
+  if (!isWsOpen()) { await start(); if (!isWsOpen()) { setStatus("Keine Verbindung!"); return; } }
+  if (isHolo) return;
+  if (holoTimer) clearInterval(holoTimer);
   if (isLive) stopLive();
-  const b64 = captureFrameAsBase64(video, 0.9);
-  sendImageFrame(b64, "document");
-  setStatus("sende...");
-  // Fallback: nach 8s wieder freigeben, falls keine Antwort kommt
-  setTimeout(() => { if (isScanning) { isScanning = false; setStatus("bereit"); } }, 8000);
+  isScanning = false;
+
+  sendImageFrame("data:,", "hologram_reset");
+  setHoloProgress(0);
+  setHoloStatus("Reset gesendet – starte…");
+  setDebug("reset→live…");
+  setInstr("Kippe den Ausweis langsam (links↔rechts, leicht auf/ab).");
+
+  isHolo = true;
+  holoTimer = setInterval(() => {
+    const b64 = captureFrameAsBase64(video, 0.85);
+    sendImageFrame(b64, "hologram_live");
+  }, intervalMs);
+}
+
+function stopHologram(){
+  if (holoTimer) { clearInterval(holoTimer); holoTimer = null; }
+  isHolo = false;
+}
+
+// ---------- EXAKTER Raster-Crop ----------
+// --- EXAKTER Raster-Crop: misst die INNENFLÄCHE des grünen Rechtecks ---
+async function captureIdCrop() {
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new Error('Video noch nicht bereit');
+  }
+
+  // 1) Bezugsfläche: das echte VIDEO
+  const vRect  = video.getBoundingClientRect();
+
+  // 2) INNENKANTE des grünen Rahmens ermitteln
+  //    -> wir nehmen das <rect> im SVG und korrigieren um stroke/2
+  const cardRectEl = document.querySelector('#id-card-guide rect'); // das grüne Außenrechteck
+  if (!cardRectEl) throw new Error('card rect not found');
+  const cardBox = cardRectEl.getBoundingClientRect();
+  const stroke  = parseFloat(cardRectEl.getAttribute('stroke-width') || '0');
+  const half    = stroke / 2;
+
+  // sichtbare Innenfläche (ohne den halben Strich außenrum)
+  const ovLeft  = cardBox.left + half;
+  const ovTop   = cardBox.top  + half;
+  const ovWidth = cardBox.width  - stroke;
+  const ovHeight= cardBox.height - stroke;
+
+  // 3) native Videoauflösung
+  const vidW = video.videoWidth;
+  const vidH = video.videoHeight;
+
+  // 4) object-fit: contain → gezeichnete Videofläche + Letterbox
+  const dispW = vRect.width;
+  const dispH = vRect.height;
+  const scale = Math.min(dispW / vidW, dispH / vidH);
+  const drawW = vidW * scale;
+  const drawH = vidH * scale;
+  const padX  = (dispW - drawW) / 2;
+  const padY  = (dispH - drawH) / 2;
+
+  // 5) Overlay-Innenfläche → relativ zur gezeichneten Videofläche
+  const relLeft = (ovLeft  - vRect.left - padX) / drawW;
+  const relTop  = (ovTop   - vRect.top  - padY) / drawH;
+  const relW    = ovWidth  / drawW;
+  const relH    = ovHeight / drawH;
+
+  // 6) In echte Videopixel (clampen) und croppen
+  const sx = Math.max(0, relLeft * vidW);
+  const sy = Math.max(0, relTop  * vidH);
+  const sw = Math.min(vidW - sx, relW * vidW);
+  const sh = Math.min(vidH - sy, relH * vidH);
+
+  const canvas = document.createElement('canvas');
+  canvas.width  = Math.round(sw);
+  canvas.height = Math.round(sh);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+  // (optional) Debug-Box exakt auf Innenkante legen
+  showDebugBox({
+    leftPx:  (relLeft * drawW) + padX,
+    topPx:   (relTop  * drawH) + padY,
+    widthPx:  relW * drawW,
+    heightPx: relH * drawH
+  });
+
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.95));
+  return { blob, canvas, rect: { sx, sy, sw, sh } };
+}
+
+// ---------- Buttons ----------
+btnStart    ?.addEventListener("click", () => { start(); });
+btnLive     ?.addEventListener("click", () => { startLive(400); });
+btnStop     ?.addEventListener("click", () => { stopLive(); });
+btnHoloStart?.addEventListener("click", () => { startHologram(220); });
+btnHoloStop ?.addEventListener("click", () => { stopHologram(); });
+
+// Scan = nur Raster-Crop → an WS schicken + (optional) Download
+btnScan?.addEventListener('click', async () => {
+  try {
+    if (isLive) stopLive(); // Qualität-Stream beenden, damit nur 1 Frame unterwegs ist
+    if (!isWsOpen()) await start();
+
+    const { blob, canvas } = await captureIdCrop();
+
+    // an dein Backend (OCR) schicken – NUR der Crop!
+    const b64 = canvas.toDataURL('image/jpeg', 0.9);
+    sendImageFrame(b64, "document");
+    setStatus("Ausschnitt gesendet…");
+
+    // Optional: Sofort-Download des Crops (zum Gegenchecken)
+    // const a = document.createElement('a');
+    // a.href = URL.createObjectURL(blob);
+    // a.download = 'id-crop.jpg';
+    // a.click();
+  } catch (e) {
+    console.error(e);
+    alert('Konnte Ausschnitt nicht erfassen: ' + (e.message || e));
+  }
 });
+
+// Optional: auto-start webcam on load
+// start();
