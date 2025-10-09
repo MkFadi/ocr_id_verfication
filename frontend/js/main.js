@@ -1,6 +1,6 @@
 // frontend/js/main.js
 import { initWebcam, captureFrameAsBase64 } from "./webcam.js";
-import { establishWebSocket, sendImageFrame } from "./websocket.js";
+import { establishWebSocket, sendImageFrame, sendFaceEnroll, sendFaceLive, sendWsMessage } from "./websocket.js";
 
 // ---------- DOM ----------
 const $ = (sel) => document.querySelector(sel);
@@ -23,10 +23,15 @@ const btnLive       = $("#btn-live");
 const btnStop       = $("#btn-stop");
 const btnHoloStart  = $("#btn-holo-start");
 const btnHoloStop   = $("#btn-holo-stop");
+const btnFaceLive   = $("#btn-face-live");
+const btnFaceStop   = $("#btn-face-stop");
 
 const holoProg      = $("#holo-progress");
 const holoStatus    = $("#holo-status");
 const debugInfo     = $("#debug-info");
+const faceSimEl     = $("#face-sim");
+const faceThEl      = $("#face-th");
+const faceStatusEl  = $("#face-status");
 
 // ---------- State ----------
 let ws;
@@ -36,6 +41,7 @@ let isLive = false;
 let isScanning = false;
 let holoTimer = null;
 let isHolo = false;
+let faceTimer = null;
 
 // ---------- Helpers ----------
 const isWsOpen = () => ws && ws.readyState === WebSocket.OPEN;
@@ -98,6 +104,13 @@ function onMessage(msg){
     if (d.photo && idPhoto) idPhoto.src = d.photo;
     setInstr("OCR fertig. Jetzt Hologramm prüfen.");
     isScanning = false;
+    
+    // AUTO-ENROLL mit dem vollen ID-Crop (nicht dem kleinen Passfoto)
+    if (d.id_full_b64 && isWsOpen()) {
+      console.log("[Face] Auto-Enroll mit vollem ID-Crop, Größe:", d.id_full_b64.length);
+      sendFaceEnroll(d.id_full_b64);
+      faceStatusEl && (faceStatusEl.textContent = "Auto-Enroll läuft…");
+    }
     return;
   }
 
@@ -132,7 +145,59 @@ function onMessage(msg){
   }
 
   if (msg.type === "pong") return;
-}
+
+    // ==== FACE WS ====
+  if (msg.type === "config") {
+    // face threshold anzeigen, wenn vorhanden
+    if (msg.data?.face_match_min != null) {
+      faceThEl.textContent = Number(msg.data.face_match_min).toFixed(3);
+    }
+  }
+
+  if (msg.type === "face_enroll_ok") {
+    faceStatusEl.textContent = "Referenz gesetzt";
+    return;
+  }
+
+  if (msg.type === "face_update") {
+    const d = msg.data || {};
+    if (typeof d.threshold === "number") faceThEl.textContent = d.threshold.toFixed(3);
+    if (d.ok && typeof d.similarity === "number") {
+      faceSimEl.textContent = d.similarity.toFixed(3);
+      faceStatusEl.textContent = `Frames: ${d.frames_ok}/${d.frames_needed}`;
+    } else {
+      faceStatusEl.textContent = d.reason || "…";
+    }
+    return;
+  }
+
+  if (msg.type === "face_result") {
+    const d = msg.data || {};
+    faceSimEl.textContent = (d.similarity ?? 0).toFixed(3);
+    if (d.decision === "APPROVE") {
+      faceStatusEl.textContent = "✅ Verifiziert";
+    } else {
+      faceStatusEl.textContent = "❌ Nicht verifiziert";
+    }
+    // Automatisch stoppen nach finalem Ergebnis
+    stopFace();
+    
+    // Button wieder aktivieren für erneuten Versuch
+    if (btnFaceLive) {
+      btnFaceLive.disabled = false;
+      btnFaceLive.textContent = "Live-Gesicht erneut versuchen";
+    }
+    return;
+  }
+
+  if (msg.type === "face_error") {
+    faceStatusEl.textContent = `Fehler: ${msg.data?.error || "unbekannt"}`;
+    return;
+  }
+
+  }
+
+
 
 // ---------- Verbindung / Kamera ----------
 async function start(){
@@ -306,6 +371,50 @@ btnScan?.addEventListener('click', async () => {
   } catch (e) {
     console.error(e);
     alert('Konnte Ausschnitt nicht erfassen: ' + (e.message || e));
+  }
+});
+
+// ==== FACE: Enroll automatisch nach OCR, dann Live-Vergleich aus dem selben Webcam-Stream ====
+
+function stopFace() {
+  if (faceTimer) {
+    clearInterval(faceTimer);
+    faceTimer = null;
+  }
+}
+
+btnFaceLive?.addEventListener("click", () => {
+  if (!isWsOpen()) { alert("Keine Verbindung."); return; }
+  if (faceTimer) return; // bereits gestartet
+  
+  // Button während des Scans deaktivieren
+  if (btnFaceLive) {
+    btnFaceLive.disabled = true;
+    btnFaceLive.textContent = "Scannen läuft…";
+  }
+  
+  // Status zurücksetzen
+  faceStatusEl.textContent = "Live-Vergleich läuft…";
+  faceSimEl.textContent = "–";
+  
+  // Backend informieren: Reset für neuen Versuch
+  sendWsMessage({ type: "face_reset" });
+  
+  faceTimer = setInterval(() => {
+    const b64 = captureFrameAsBase64(video, 0.9);
+    // nutzt dasselbe Webcam-Fenster
+    sendFaceLive(b64);
+  }, 350);  // ~2.9 Frames pro Sekunde
+});
+
+btnFaceStop?.addEventListener("click", () => {
+  stopFace();
+  faceStatusEl.textContent = "Gestoppt";
+  
+  // Button wieder aktivieren
+  if (btnFaceLive) {
+    btnFaceLive.disabled = false;
+    btnFaceLive.textContent = "Live-Gesicht vergleichen";
   }
 });
 

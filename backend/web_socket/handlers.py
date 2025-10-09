@@ -1,7 +1,9 @@
 # backend/web_socket/handlers.py
 import json
 import time
+import logging
 import os
+import base64
 import cv2
 import asyncio
 from fastapi import APIRouter, Body, WebSocket, WebSocketDisconnect
@@ -9,6 +11,16 @@ from utils.settings import Thresholds, thresholds
 from ocr.quality_checker import quality_checker
 from ocr.personalausweis_ocr import personalausweis_ocr
 from ocr.hologram_detector import HologramDetector
+import numpy as np
+from numpy.linalg import norm
+from face_verification.face_verify import FaceVerifier
+logging.basicConfig(level=logging.DEBUG)
+
+try:
+    # InsightFace optional import – nur genutzt, wenn Face-Match aktiviert wird
+    from insightface.app import FaceAnalysis
+except Exception:  # pragma: no cover
+    FaceAnalysis = None
 
 
 def _ensure_dir(p: str):
@@ -41,7 +53,7 @@ class AppHandlers:
         self.checker = quality_checker()
         self.ocr = personalausweis_ocr()
         self.holo = HologramDetector(min_changes=self.thresholds.hologram_min_changes)
-
+        self.face = None
     # ==== REST ====
     def _register_rest_routes(self):
         @self.router.get("/status")
@@ -141,6 +153,18 @@ class AppHandlers:
                             asyncio.to_thread(self.ocr.extract_fields, bgr),
                             timeout=30.0
                         )
+                        
+                        # AUTO-ENROLL: Speichere das volle ID-Crop für Face-Verification
+                        # (nicht das kleine Passfoto, sondern das ganze Kartenbild)
+                        try:
+                            ok_enc, buf_full = cv2.imencode(".jpg", bgr)
+                            if ok_enc:
+                                id_full_b64 = "data:image/jpeg;base64," + base64.b64encode(buf_full).decode("utf-8")
+                            else:
+                                id_full_b64 = None
+                        except Exception:
+                            id_full_b64 = None
+                        
                         payload = {
                             "type": "ocr_result",
                             "data": {
@@ -149,6 +173,7 @@ class AppHandlers:
                                 "issues": issues,
                                 "fields": fields,
                                 "photo": face_b64,
+                                "id_full_b64": id_full_b64,  # Volle Karte für Face-Enroll
                                 "nextStep": "hologram"
                             }
                         }
@@ -183,6 +208,15 @@ class AppHandlers:
         @app.websocket("/ws")
         async def ws_endpoint(ws: WebSocket):
             await ws.accept()
+
+            # --- Face-Match Sessionstate (nur für diese WS-Verbindung) ---
+            face_enrolled = False
+            face_threshold = float(self.thresholds.face_match_min)  # kommt aus deinem /config
+            face_frames_ok = 0
+            face_last_sim = None
+            face_needed = 3  # Schnellere Verifikation mit 3 Frames
+            face_result_sent = False  # Flag: Finales Ergebnis bereits gesendet
+
 
             ema = None
             alpha = 0.30
@@ -226,6 +260,162 @@ class AppHandlers:
                                 }
                             })
                             continue
+                      
+                        # --- FACE: Reset (für erneuten Versuch) ---
+                        if msg.get("type") == "face_reset":
+                            face_result_sent = False
+                            face_frames_ok = 0
+                            face_last_sim = None
+                            
+                            # DEBUG-FILES LEEREN
+                            try:
+                                import shutil
+                                debug_dirs = [
+                                    os.path.join(_frontend_folder_from_here(), "debug_face"),
+                                    os.path.join(_frontend_folder_from_here(), "debug_face_input")
+                                ]
+                                for d in debug_dirs:
+                                    if os.path.exists(d):
+                                        shutil.rmtree(d)
+                                        print(f"🗑️  Debug-Ordner geleert: {d}")
+                            except Exception as clean_err:
+                                print(f"⚠️  Debug-Clean fehlgeschlagen: {clean_err}")
+                            
+                            await ws.send_json({"type": "face_reset_ok"})
+                            continue
+                      
+                        # --- FACE: Enroll & Live ---
+                        if msg.get("type") == "image":
+                            meta = (msg.get("metadata") or {})
+                            capmode = meta.get("captureMode")
+                            b64 = msg.get("data")
+
+                            # nur für unsere Face-Modes zuständig
+                            if capmode in ("face_enroll", "face_live"):
+                                # lazy init genau einmal
+                                if self.face is None:
+                                    try:
+                                        debug_dir = os.path.join(_frontend_folder_from_here(), "debug_face")
+                                        self.face = FaceVerifier(min_size=max(120, int(self.thresholds.min_face_size) if hasattr(self.thresholds, "min_face_size") else 120),
+                                            min_sharp=50.0,  # Weniger streng für schnellere Verifikation
+                                            debug=True,
+                                            debug_dir=debug_dir,
+                                            save_every=1,
+                                            save_crops=True,
+                                            max_keep=1000
+                                        )
+                                    except Exception as fe:
+                                        await ws.send_json({"type": "error", "data": {"error": "face_init_failed", "message": str(fe)[:200]}})
+                                        continue
+
+                                # FACE ENROLL: Ausweisfoto → Referenz setzen
+                                if capmode == "face_enroll":
+                                    # DEBUG-FILES LEEREN vor neuem Enroll
+                                    try:
+                                        import shutil
+                                        debug_dirs = [
+                                            os.path.join(_frontend_folder_from_here(), "debug_face"),
+                                            os.path.join(_frontend_folder_from_here(), "debug_face_input")
+                                        ]
+                                        for d in debug_dirs:
+                                            if os.path.exists(d):
+                                                shutil.rmtree(d)
+                                                print(f"🗑️  Debug-Ordner geleert: {d}")
+                                    except Exception as clean_err:
+                                        print(f"⚠️  Debug-Clean fehlgeschlagen: {clean_err}")
+                                    
+                                    is_stable, q, issues, bgr = self.checker.check_image_quality(b64)
+                                    if bgr is None:
+                                        await ws.send_json({"type": "error", "data": {"error": "face_enroll_decode_failed"}})
+                                        continue
+                                    
+                                    # DEBUG: Speichere das Bild, das zum Face-Enroll verwendet wird
+                                    try:
+                                        debug_face_dir = os.path.join(_frontend_folder_from_here(), "debug_face_input")
+                                        _ensure_dir(debug_face_dir)
+                                        debug_path = os.path.join(debug_face_dir, f"face_enroll_input_{_timestamp_name(prefix='', ext='')}.jpg")
+                                        cv2.imwrite(debug_path, bgr)
+                                        print(f"🔍 Face-Enroll Input gespeichert: {debug_path}")
+                                        print(f"   Größe: {bgr.shape[1]}x{bgr.shape[0]} (WxH)")
+                                    except Exception as dbg_err:
+                                        print(f"⚠️ Debug-Save fehlgeschlagen: {dbg_err}")
+                                    
+                                    ok, reason = self.face.enroll_id_from_bgr(bgr)
+                                    face_enrolled = bool(ok)
+                                    face_frames_ok = 0
+                                    face_last_sim = None
+                                    await ws.send_json({
+                                        "type": "face_enroll_ok" if ok else "face_error",
+                                        "data": {
+                                            "status": reason,
+                                            "quality": float(q),
+                                            "issues": issues,
+                                            "used_model": getattr(self.face, "_enroll_model", None),
+                                            "used_det":   list(getattr(self.face, "_enroll_det", [])) if getattr(self.face, "_enroll_det", None) else None
+                                        }
+                                    })
+
+                                    continue  # <— WICHTIG: nicht weiterfallen lassen!
+
+                                # FACE LIVE: Webcam-Frames → Similarity
+                                if capmode == "face_live":
+                                    if not face_enrolled:
+                                        await ws.send_json({"type": "face_error", "data": {"error": "no_id_enrolled"}})
+                                        continue
+                                    
+                                    # Ignoriere weitere Frames, wenn finales Ergebnis bereits gesendet wurde
+                                    if face_result_sent:
+                                        continue
+
+                                    is_stable, q, issues, bgr = self.checker.check_image_quality(b64)
+                                    if bgr is None:
+                                        await ws.send_json({"type": "face_error", "data": {"error": "decode_failed"}})
+                                        continue
+
+                                    sim, info = self.face.live_step(bgr)
+                                    if sim is None:
+                                        await ws.send_json({
+                                            "type": "face_update",
+                                            "data": {
+                                                "ok": False,
+                                                "reason": info.get("status") or info.get("error"),
+                                                "sharpness": info.get("sharpness", 0.0),
+                                                "threshold": face_threshold,
+                                                "frames_ok": face_frames_ok,
+                                                "frames_needed": face_needed,
+                                                "debug": info,
+                                            }
+                                        })
+                                        continue
+
+                                    face_last_sim = float(sim)
+                                    face_frames_ok += 1
+
+                                    await ws.send_json({
+                                        "type": "face_update",
+                                        "data": {
+                                            "ok": True,
+                                            "similarity": round(face_last_sim, 4),
+                                            "threshold": face_threshold,
+                                            "frames_ok": face_frames_ok,
+                                            "frames_needed": face_needed,
+                                            "debug": info,
+                                        }
+                                    })
+
+                                    if face_frames_ok >= face_needed and not face_result_sent:
+                                        decision = "APPROVE" if face_last_sim >= face_threshold else "REJECT"
+                                        await ws.send_json({
+                                            "type": "face_result",
+                                            "data": {
+                                                "decision": decision,
+                                                "similarity": round(face_last_sim, 4),
+                                                "threshold": face_threshold
+                                            }
+                                        })
+                                        face_result_sent = True  # Markiere: finales Ergebnis wurde gesendet
+                                        print(f"✅ Face-Verifikation abgeschlossen: {decision} (sim={face_last_sim:.4f})")
+                                    continue  # <— WICHTIG
 
                         # --- alles andere an den Handler geben (z. B. einmaliger document-Scan) ---
                         resp = await self._handle_client_message(raw)

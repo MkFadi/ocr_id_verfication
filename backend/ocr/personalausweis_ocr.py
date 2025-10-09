@@ -54,6 +54,7 @@ def extract_fields(texts):
 
     # --- Muster (typisch auf DE-Perso) ---
     nachname = re.search(r"Name\S*\s+([A-ZÄÖÜß]+)", joined)
+    
     vorname  = re.search(r"Vornamen\S*\s+([A-ZÄÖÜ][a-zäöüßA-ZÄÖÜ]+)", joined)
     date_any = r"(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})"
     geburtsdatum = re.search(date_any, joined)

@@ -27,9 +27,26 @@ export function sendImageFrame(base64, captureMode = "document") {
   ws.send(JSON.stringify(payload));
 }
 
+// Convenience: send typed modes for face
+export function sendFaceEnroll(base64){
+  return sendImageFrame(base64, "face_enroll");
+}
+
+export function sendFaceLive(base64){
+  return sendImageFrame(base64, "face_live");
+}
+
 // optional: ping zum Verbindungscheck
 export function ping() {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: "ping" }));
+  }
+}
+
+// Generic message sender
+export function sendWsMessage(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    console.log("[WS] -> message", msg.type);
+    ws.send(JSON.stringify(msg));
   }
 }

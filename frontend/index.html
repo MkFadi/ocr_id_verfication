@@ -37,8 +37,6 @@
         <button id="btn-live">Live-Qualität starten</button>
         <button id="btn-stop">Stop</button>
         <button id="btn-scan">Frame senden (Dokument)</button>
-        <!-- optional: Zielordner schon vorab wählen -->
-        <button id="btn-choose-dir" title="Zielordner für lokale Kopien wählen">Ziel-Ordner</button>
       </div>
 
       <div class="status">
@@ -68,6 +66,19 @@
       </div>
     </section>
 
+    <!-- ====== Gesichtserkennung (ID vs. Live) ====== -->
+    <section>
+      <h2>Gesichtserkennung</h2>
+      <p class="hint">Nach dem OCR wird das Ausweisfoto automatisch als Referenz gesetzt.</p>
+      <div class="actions">
+        <button id="btn-face-live">Live‑Gesicht vergleichen</button>
+        <button id="btn-face-stop">Stop</button>
+      </div>
+      <div class="status">
+        <p><strong>Similarity:</strong> <span id="face-sim">–</span> (≥ <span id="face-th">–</span>)</p>
+        <p><strong>Face‑Status:</strong> <span id="face-status">–</span></p>
+      </div>
+    </section>
     <!-- ====== OCR-Ergebnisse ====== -->
     <section>
       <h2>Erkannte Felder</h2>
