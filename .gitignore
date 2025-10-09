@@ -205,3 +205,11 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# OCR ID Verification - Debug Files
+frontend/debug_face/
+frontend/debug_face_input/
+frontend/id-crop_*.jpg
+backend/face_verification/venv-face/
+backend/ocr/test_images/
+backend/face_verification/test_images/
