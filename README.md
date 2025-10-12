@@ -199,6 +199,6 @@ frontend/
 Nur Demo/POC. Bitte keine echten personenbezogenen Daten dauerhaft speichern. Teste mit Dummy‑Dokumenten.
 
 ## Version History
-- **v0.3.0** (2025-01-13): Hologramm-Erkennung verbessert, Code-Cleanup, Kommentare entfernt
+- **v0.3.0** (2025-01-13): Hologramm-Erkennung verbessert, Code-Cleanup, Debug Kommentare entfernt
 - **v0.2.0** (2025-01-09): Face Verification mit InsightFace integriert
 - **v0.1.0**: Initial Release mit OCR + Hologramm-Basis
