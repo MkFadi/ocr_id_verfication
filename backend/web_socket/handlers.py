@@ -1,48 +1,35 @@
-# backend/web_socket/handlers.py
-import json
-import time
-import logging
-import os
-import base64
-import cv2
-import asyncio
+import asyncio, base64, json, logging, os, time
+import numpy as np
 from fastapi import APIRouter, Body, WebSocket, WebSocketDisconnect
+from numpy.linalg import norm
+
+# Project imports
 from utils.settings import Thresholds, thresholds
 from ocr.quality_checker import quality_checker
 from ocr.personalausweis_ocr import personalausweis_ocr
 from ocr.hologram_detector import HologramDetector
-import numpy as np
-from numpy.linalg import norm
 from face_verification.face_verify import FaceVerifier
-logging.basicConfig(level=logging.DEBUG)
 
+# Optional imports
 try:
-    # InsightFace optional import – nur genutzt, wenn Face-Match aktiviert wird
     from insightface.app import FaceAnalysis
-except Exception:  # pragma: no cover
+except Exception:
     FaceAnalysis = None
 
+logging.basicConfig(level=logging.DEBUG)
 
 def _ensure_dir(p: str):
     os.makedirs(p, exist_ok=True)
 
-
 def _timestamp_name(prefix="id-crop", ext=".jpg"):
-    # z.B. id-crop_20251008_153322.jpg
     t = time.localtime()
     return f"{prefix}_{t.tm_year}{t.tm_mon:02d}{t.tm_mday:02d}_{t.tm_hour:02d}{t.tm_min:02d}{t.tm_sec:02d}{ext}"
 
-
 def _frontend_folder_from_here() -> str:
-    """
-    Dieser Handler liegt unter backend/web_socket/handlers.py.
-    Wir wollen ins Projekt-frontend/ speichern:
-      <repo-root>/frontend/
-    """
-    here = os.path.abspath(os.path.dirname(__file__))                      # .../backend/web_socket
-    root = os.path.abspath(os.path.join(here, "..", ".."))                 # .../ (Projektwurzel)
-    frontend = os.path.join(root, "frontend")
-    return frontend
+    """Get frontend folder path from current location."""
+    here = os.path.abspath(os.path.dirname(__file__))
+    root = os.path.abspath(os.path.join(here, "..", ".."))
+    return os.path.join(root, "frontend")
 
 
 class AppHandlers:
@@ -135,19 +122,34 @@ class AppHandlers:
             # ---- DOCUMENT (single OCR) ----
             if frame_type == "document":
                 if is_stable and bgr is not None:
-                    # ⬇️ NEU: Kopie im frontend/ Ordner speichern (genau das Bild, das weiterverarbeitet wird)
+                    # ⬇️ Kopie im frontend/ Ordner speichern (fester Name = überschreibt alte)
                     try:
                         frontend_dir = _frontend_folder_from_here()
                         _ensure_dir(frontend_dir)
-                        fname = _timestamp_name(prefix="id-crop", ext=".jpg")
+                        fname = "id-crop_latest.jpg"  # Fester Name - überschreibt immer
                         save_path = os.path.join(frontend_dir, fname)
                         cv2.imwrite(save_path, bgr)
-                        print(f"💾 ID-Crop gespeichert: {save_path}")
+                        print(f"💾 ID-Crop gespeichert (überschrieben): {save_path}")
                     except Exception as _save_err:
                         # Nicht hart fehlschlagen – nur melden
                         print(f"⚠️ Konnte ID-Crop nicht speichern: {_save_err}")
 
                     try:
+                        # 1) Glare/Spiegelung reduzieren (für Hologramm-Reflexionen)
+                        # Konvertiere zu HSV
+                        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+                        h, s, v = cv2.split(hsv)
+                        
+                        # Finde sehr helle Bereiche (Glare = V > 240)
+                        glare_mask = cv2.threshold(v, 240, 255, cv2.THRESH_BINARY)[1]
+                        
+                        # Inpaint: Fülle Glare-Bereiche mit umgebender Information
+                        bgr = cv2.inpaint(bgr, glare_mask, 3, cv2.INPAINT_TELEA)
+                        
+                        # 2) Schärfung (aggressiv)
+                        blurred = cv2.GaussianBlur(bgr, (0, 0), 2.5)
+                        bgr = cv2.addWeighted(bgr, 2.0, blurred, -1.0, 0)
+
                         # OCR mit exakt diesem BGR (Raster-Crop)
                         fields, face_b64 = await asyncio.wait_for(
                             asyncio.to_thread(self.ocr.extract_fields, bgr),

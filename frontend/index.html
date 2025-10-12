@@ -36,13 +36,15 @@
         <button id="btn-start">Webcam starten</button>
         <button id="btn-live">Live-Qualität starten</button>
         <button id="btn-stop">Stop</button>
-        <button id="btn-scan">Frame senden (Dokument)</button>
+        <button id="btn-scan-flash">Frame senden (mit Flash)</button>
+        <button id="btn-scan-no-flash">Frame senden (ohne Flash)</button>
       </div>
 
       <div class="status">
         <p><strong>Status:</strong> <span id="status-text">–</span></p>
         <p><strong>Qualität:</strong> <span id="quality">–</span></p>
         <p><strong>Hinweise:</strong> <span id="issues">–</span></p>
+        <p><strong>Flash-Modus:</strong> <span id="flash-status">Aus</span></p>
         <p class="hint" id="instruction">Halten Sie den Personalausweis ruhig vor die Kamera.</p>
         <progress id="progress" max="1" value="0"></progress>
       </div>
@@ -85,6 +87,7 @@
       <form class="fields">
         <label>Nachname <input id="nachname" /></label>
         <label>Vorname(n) <input id="vornamen" /></label>
+        <label>Geburtsname <input id="geburtsname" /></label>
         <label>Geburtsdatum <input id="geburtsdatum" /></label>
         <label>Geburtsort <input id="geburtsort" /></label>
         <label>Ausweisnummer <input id="ausweisnummer" /></label>

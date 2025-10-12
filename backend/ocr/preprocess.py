@@ -1,4 +1,12 @@
 import cv2, numpy as np
+import base64 
+
+from backend.ocr.preprocess import (
+    percentile_fusion,
+    detect_card_quad,
+    rectify_id_card,
+    retinex_fast,
+)
 
 def preprocess_for_ocr(bgr):
     """Entzerren (falls erkennbar), schärfen, Kontrast anheben, binarisieren."""

@@ -7,14 +7,10 @@ class quality_checker:
         pass
 
     def _b64_to_bgr(self, b64_str: str):
-        """
-        Hilfsfunktion: Base64 -> OpenCV BGR-Array.
-        Robust gegen leere/nicht-bildhafte Strings (z. B. "data:," für Reset).
-        """
+        """Decode base64 image to BGR array"""
         try:
             if not b64_str:
                 return None
-            # "data:...;base64,XXXX" → nur den Payload nehmen
             if "," in b64_str:
                 payload = b64_str.split(",", 1)[1]
             else:
@@ -31,6 +27,7 @@ class quality_checker:
             return bgr
         except Exception:
             return None
+
 
     def check_image_quality(self, b64_image: str) -> Tuple[bool, float, List[str], np.ndarray]:
         """

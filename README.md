@@ -18,7 +18,7 @@ Hinweis: Projekt wurde auf macOS (Apple Silicon) entwickelt und getestet.
   - **Qualitätsprüfung** (OpenCV): Schärfe, Helligkeit, Kontrast, Bewegungsunschärfe
   - **OCR**: RapidOCR (default, schnell auf macOS) mit Feldextraktion
   - **Gesichtserkennung**: InsightFace für Auto-Enrollment vom Passfoto + Live-Vergleich
-  - **Hologramm‑Heuristik**: Specular‑Änderungen, HSV‑Shift über mehrere Frames (⚠️ noch nicht funktionsfähig)
+  - **Hologramm‑Heuristik**: Verbesserte Erkennung mit mehreren Cues (XOR, HSV, Optical Flow), aber noch experimentell ⚠️
   - Statisches Serving der Frontend‑Dateien
 
 ## Systemvoraussetzungen
@@ -83,7 +83,7 @@ Browser → `http://localhost:8000`
 - **Live‑Qualität starten**: sendet periodisch Live‑Frames; es erscheinen `quality_update` Werte
 - **Frame senden (Dokument)**: sendet einen Frame zur OCR → `ocr_result`
 - **Live-Gesicht vergleichen**: startet Face-Verifikation nach Auto-Enrollment
-- **Hologramm prüfen**: ⚠️ noch nicht funktionsfähig
+- **Hologramm prüfen**: ⚠️ Erkennung implementiert, aber noch nicht zuverlässig (experimentell)
 
 ## WebSocket‑Nachrichtenformate
 ### Client → Server
@@ -186,7 +186,7 @@ frontend/
 ```
 
 ## Bekannte Probleme
-- ⚠️ **Hologramm-Erkennung**: Noch nicht funktionsfähig, Code vorhanden aber nicht getestet
+- ⚠️ **Hologramm-Erkennung**: Erkennung implementiert, aber noch nicht zuverlässig (experimentell) - kann zu False Positives führen oder echte Hologramme nicht erkennen
 - ℹ️ **Multiple OpenCV Versionen**: Einige Dependencies ziehen unterschiedliche OpenCV-Versionen, siehe Troubleshooting
 
 ## Performance
@@ -199,5 +199,6 @@ frontend/
 Nur Demo/POC. Bitte keine echten personenbezogenen Daten dauerhaft speichern. Teste mit Dummy‑Dokumenten.
 
 ## Version History
+- **v0.3.0** (2025-01-13): Hologramm-Erkennung verbessert, Code-Cleanup, Kommentare entfernt
 - **v0.2.0** (2025-01-09): Face Verification mit InsightFace integriert
 - **v0.1.0**: Initial Release mit OCR + Hologramm-Basis

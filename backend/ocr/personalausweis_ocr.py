@@ -1,130 +1,276 @@
-# backend/ocr/personalausweis_ocr.py
-import re, cv2, os, time, base64
+import re, cv2, os, time, base64, unicodedata
 import numpy as np
+from typing import List, Dict, Tuple, Optional
 from rapidocr_onnxruntime import RapidOCR
 
-# ================== Konstante Layout-Relationen (ID-1 Karte) ==================
-# Karte: 85.60 × 54.00 mm (ISO/IEC 7810 ID-1)
-# Foto:  35 × 45 mm  → relativ zur Karte:
-W_REL_PHOTO = (35.0+10.0) / 85.6      # ≈ 0.409345 der Kartenbreite
-H_REL_PHOTO = 45.0 / 54.0      # = 0.833333 der Kartenhöhe
-TOP_REL     = 4.5  / 54.0      # 4.5mm Rand oben (vertikal mittig) → ≈ 0.083333
-LEFT_REL_MM = 6.5              # geschätzter linker Rand in Millimeter (nPA-Vorderseite)
-LEFT_REL    = LEFT_REL_MM / 85.6   # ≈ 0.07594 der Kartenbreite
+# ID card layout constants (ISO/IEC 7810 ID-1)
+W_REL_PHOTO = (35.0 + 10.0) / 85.6   # Photo + margin width ratio
+H_REL_PHOTO = 45.0 / 54.0            # Photo height ratio
+TOP_REL = 4.5 / 54.0                 # Top margin ratio
+LEFT_REL_MM = 6.5                    # Left margin in mm
+LEFT_REL = LEFT_REL_MM / 85.6        # Left margin ratio
 
-# ========================== OCR Singleton =====================================
+# OCR singleton
 _rapidocr = None
 
 def get_ocr():
+    """Initialize RapidOCR once."""
     global _rapidocr
     if _rapidocr is None:
         print("📘 Initialisiere RapidOCR...")
         _rapidocr = RapidOCR()
     return _rapidocr
 
+# Regex patterns for field extraction
+DATE_RE = re.compile(r"\b([0-3]?\d)[./-]([01]?\d)[./-](\d{2,4})\b")
+ID_RE = re.compile(r"\b[A-Z0-9]{8,12}\b")
 
-def extract_fields(texts):
-    """Extrahiere strukturierte Felder aus erkannter Textliste."""
-    joined = " ".join(texts)
+# Header text to ignore
+HEADER_TRASH = (
+    "BUNDESREPUBLIK", "DEUTSCHLAND", "PERSONALAUSWEIS", "IDENTITY",
+    "CARTE", "FEDERAL", "REPUBLIQUE", "ALLEMAGNE", "EUROPEAN", "UNION"
+)
 
-    data = {
+# Label keywords for field recognition
+LABEL_KEYWORDS = tuple(kw.lower() for kw in [
+    "[a] name", "[a]name", "[a] name/surname", "[a]",
+    "[b] geburtsname", "[b] name at birth", "[b]",
+    "vornamen", "given names", "prénoms", "prenoms",
+    "geburtstag", "date of birth", "date de naissance",
+    "staatsangehorigkeit", "staatsangehörigkeit", "nationality", "nationalite",
+    "geburtsort", "place of birth", "lieu de naissance",
+    "gültig bis", "gueltig bis", "date of expiry", "date d'expiration",
+])
+
+# Akzeptierte Werte für Staatsangehörigkeit (kannst du erweitern)
+NAT_VALUES = ("DEUTSCH", "GERMAN", "ALLEMAND", "DEUTSCHE", "DEUTSCHER")
+
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = s.replace("’","'").replace("`","'")
+    return " ".join(s.strip().split())
+
+def _strip_ab_prefix(t: str) -> str:
+    """Entfernt führendes [a] / [b] aus einer Zeile."""
+    return re.sub(r"^\s*\[[abAB]\]\s*", "", t).strip()
+
+def _is_headerish(t: str) -> bool:
+    up = t.upper()
+    hits = sum(1 for h in HEADER_TRASH if h in up)
+    return hits >= 2
+
+def _is_label_line(t: str) -> bool:
+    low = t.lower()
+    return any(k in low for k in LABEL_KEYWORDS)
+
+def _is_date_line(t: str) -> bool:
+    return DATE_RE.search(t) is not None
+
+def _next_value(lines: List[Dict], i: int, max_jump: int = 4, validator=None) -> Tuple[Optional[str], float, int]:
+    """
+    Sucht nach einem Label (bei Index i) die nächste passende Wert-Zeile.
+    - überspringt weitere Labels, Kopfzeilen und leere Zeilen
+    - 'validator' ist eine Funktion text->bool, die bestimmt, ob der Text zum Feld passt
+    """
+    j = i + 1
+    while j < len(lines) and j <= i + max_jump:
+        t = _norm(lines[j]["text"])
+        if not t or _is_headerish(t) or _is_label_line(t):
+            j += 1; continue
+        if validator and not validator(t):
+            j += 1; continue
+        return t, float(lines[j]["score"]), j
+    return None, 0.0, i
+
+def _find_by_label(lines: List[Dict], keywords: Tuple[str, ...]) -> List[int]:
+    idxs = []
+    for i, ln in enumerate(lines):
+        t = _norm(ln["text"]).lower()
+        for k in keywords:
+            if k in t:
+                idxs.append(i); break
+    return idxs
+
+def _norm_date(groups: Tuple[str, str, str]) -> str:
+    d, m, y = groups
+    d = int(d); m = int(m)
+    if len(y) == 2:
+        y = ('20' + y) if int(y) < 50 else ('19' + y)
+    return f"{d:02d}.{m:02d}.{y}"
+
+def extract_fields(ocr_input) -> Dict:
+    """
+    Robustere Extraktion nach deutscher Perso-Struktur.
+
+    Akzeptiert entweder:
+      - List[str] (nur Texte) ODER
+      - RapidOCR-Ergebnisliste [(points, text, score), ...]
+
+    Rückgabe-Felder:
+      Nachname, Geburtsname (optional), Vorname, Geburtsdatum,
+      Geburtsort, Ablaufdatum, Ausweisnummer, Staatsangehörigkeit
+    """
+    # --- Einheitliches Zeilenformat bauen
+    lines_raw: List[Dict] = []
+    if ocr_input and isinstance(ocr_input[0], str):
+        for t in ocr_input:
+            lines_raw.append({"text": t, "score": 0.0})
+    else:
+        for r in (ocr_input or []):
+            # r = (points, text, score)
+            if not r or len(r) < 3:
+                continue
+            lines_raw.append({"text": r[1], "score": float(r[2])})
+
+    # --- Kopf/Müll entfernen, Reihenfolge beibehalten
+    lines: List[Dict] = []
+    for ln in lines_raw:
+        t = _norm(ln["text"])
+        if not t:
+            continue
+        if _is_headerish(t):
+            continue
+        lines.append({"text": t, "score": ln["score"]})
+
+    fields = {
         "Nachname": None,
+        "Geburtsname": None,       # optional
         "Vorname": None,
         "Geburtsdatum": None,
+        "Geburtsort": None,
         "Ablaufdatum": None,
         "Ausweisnummer": None,
         "Staatsangehörigkeit": None,
-        "Ausstellungsort": None,
     }
 
-    # --- Hilfsfunktion für Datumsnormalisierung ---
-    def _norm_date(s: str) -> str:
-        s = s.replace('/', '.').replace('-', '.')
-        parts = s.split('.')
-        if len(parts) >= 3:
-            d, m, y = parts[0], parts[1], parts[2]
-            try:
-                d_i = int(d); m_i = int(m)
-            except Exception:
-                return s
-            if len(y) == 2:
-                y = ('20' + y) if int(y) < 50 else ('19' + y)
-            return f"{d_i:02d}.{m_i:02d}.{y}"
-        return s
+    # 1) Ausweisnummer – früh suchen (oft oben rechts)
+    for ln in lines[:6]:
+        m = ID_RE.search(ln["text"])
+        if m:
+            cand = m.group(0)
+            if cand not in ("PERSONAL", "AUSWEIS"):
+                fields["Ausweisnummer"] = cand
+                break
+    if not fields["Ausweisnummer"]:
+        for ln in lines:
+            m = ID_RE.search(ln["text"])
+            if m:
+                cand = m.group(0)
+                if len(cand) >= 8:
+                    fields["Ausweisnummer"] = cand
+                    break
 
-    # --- Muster (typisch auf DE-Perso) ---
-    nachname = re.search(r"Name\S*\s+([A-ZÄÖÜß]+)", joined)
-    
-    vorname  = re.search(r"Vornamen\S*\s+([A-ZÄÖÜ][a-zäöüßA-ZÄÖÜ]+)", joined)
-    date_any = r"(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})"
-    geburtsdatum = re.search(date_any, joined)
-    ablauf = re.search(r"(gültig\s*bis|gueltig\s*bis|gültig|gueltig|valid)\D{0,10}" + date_any, joined, flags=re.I)
-    ausweisnr = re.search(r"\b([A-Z0-9]{5,10})\b", joined)
-    staats    = re.search(r"(DEUTSCH|GERMAN|ALLEMAGNE)", joined)
-    ort       = re.search(r"BERLIN|HAMBURG|MÜNCHEN|KÖLN|FRANKFURT", joined)
+    # 2) Label-Positionen
+    idx_a = _find_by_label(lines, ("[a] name", "[a]name", "[a] name/surname", "[a]"))
+    idx_b = _find_by_label(lines, ("[b] geburtsname", "[b] name at birth", "[b]"))
+    idx_v = _find_by_label(lines, ("vornamen", "given names", "prénoms", "prenoms"))
+    idx_dob = _find_by_label(lines, ("geburtstag", "date of birth", "date de naissance"))
+    idx_nat = _find_by_label(lines, ("staatsangehorigkeit", "staatsangehörigkeit", "nationality", "nationalite"))
+    idx_pob = _find_by_label(lines, ("geburtsort", "place of birth", "lieu de naissance"))
+    idx_exp = _find_by_label(lines, ("gültig bis", "gueltig bis", "date of expiry", "date d'expiration"))
 
-    if nachname: data["Nachname"] = nachname.group(1).title()
-    if vorname:  data["Vorname"]  = vorname.group(1).title()
-    if geburtsdatum: data["Geburtsdatum"] = _norm_date(geburtsdatum.group(1))
-    if ablauf:
-        # Gruppe 2 enthält das Datum, falls vorhanden
-        ablauf_raw = ablauf.group(2) if (ablauf.lastindex and ablauf.lastindex >= 2) else ablauf.group(1)
-        data["Ablaufdatum"] = _norm_date(ablauf_raw)
-    else:
-        # Fallback: letztes Datum im Text als Ablaufdatum nehmen
-        all_dates = re.findall(date_any, joined)
-        if all_dates:
-            data["Ablaufdatum"] = _norm_date(all_dates[-1])
-    if ausweisnr: data["Ausweisnummer"] = ausweisnr.group(1)
-    if staats:    data["Staatsangehörigkeit"] = staats.group(1).capitalize()
-    if ort:       data["Ausstellungsort"]     = ort.group(0).capitalize()
+    # 3) Direkt-Detection: Inline-Zeilen "[a]MUSTERMANN" / "[b]GABLER"
+    for ln in lines:
+        t = _norm(ln["text"])
+        m_a = re.match(r"^\s*\[a\]\s*([A-ZÄÖÜß\-]{2,30})\W*$", t)
+        m_b = re.match(r"^\s*\[b\]\s*([A-ZÄÖÜß\-]{2,30})\W*$", t)
+        if m_a and not fields["Nachname"]:
+            fields["Nachname"] = m_a.group(1).upper()
+        if m_b and not fields["Geburtsname"]:
+            fields["Geburtsname"] = m_b.group(1).upper()
 
-    return data
+    # 4) Werte nach Labels (mit Validatoren)
+    is_name_upper = lambda s: s.replace("-", "").isalpha() and s.upper() == s and len(s) <= 30
+    is_firstname  = lambda s: bool(re.match(r"^[A-ZÄÖÜ][a-zA-ZÄÖÜäöüß\-]{1,30}$", s))
+    is_nat_value  = lambda s: (s.upper() in NAT_VALUES) and not _is_date_line(s)
+
+    if idx_a and not fields["Nachname"]:
+        val, _, _ = _next_value(lines, idx_a[0], validator=is_name_upper)
+        if val: fields["Nachname"] = _strip_ab_prefix(val).upper()
+
+    if idx_b and not fields["Geburtsname"]:
+        val, _, _ = _next_value(lines, idx_b[0], validator=is_name_upper)
+        if val: fields["Geburtsname"] = _strip_ab_prefix(val).upper()
+
+    if idx_v:
+        val, _, _ = _next_value(lines, idx_v[0], validator=is_firstname)
+        if val: fields["Vorname"] = val.title()
+
+    if idx_dob:
+        val, _, _ = _next_value(lines, idx_dob[0], validator=lambda s: _is_date_line(s))
+        if val:
+            m = DATE_RE.search(val)
+            if m: fields["Geburtsdatum"] = _norm_date(m.groups())
+
+    if idx_nat:
+        # Akzeptiert nur sinnvolle Nationalitätswerte, ignoriert Datum/Labels
+        val, _, _ = _next_value(lines, idx_nat[0], validator=is_nat_value)
+        if val: fields["Staatsangehörigkeit"] = val.capitalize()
+
+    if idx_pob:
+        # keine Datum-/Label-Zeilen; typischerweise UPPER (Stadt)
+        val, _, _ = _next_value(lines, idx_pob[0], validator=lambda s: not _is_date_line(s) and not _is_label_line(s))
+        if val: fields["Geburtsort"] = _strip_ab_prefix(val).upper()
+
+    if idx_exp:
+        val, _, _ = _next_value(lines, idx_exp[0], validator=lambda s: _is_date_line(s))
+        if val:
+            m = DATE_RE.search(val)
+            if m: fields["Ablaufdatum"] = _norm_date(m.groups())
+
+    # 5) Fallbacks (wenn Labels fehlen)
+    if not fields["Geburtsdatum"]:
+        for ln in lines:
+            m = DATE_RE.search(ln["text"])
+            if m:
+                fields["Geburtsdatum"] = _norm_date(m.groups()); break
+
+    if not fields["Ablaufdatum"]:
+        dates = []
+        for ln in lines:
+            for m in DATE_RE.finditer(ln["text"]):
+                dates.append(_norm_date(m.groups()))
+        if dates:
+            fields["Ablaufdatum"] = dates[-1]  # letztes Datum ≈ Expiry
+
+    # 6) Heuristik NUR für Nachname/Vorname (Geburtsname NICHT heuristisch ableiten)
+    if not fields["Nachname"] or not fields["Vorname"]:
+        for ln in lines:
+            t = _strip_ab_prefix(ln["text"])
+            if not fields["Nachname"] and is_name_upper(t):
+                fields["Nachname"] = t.upper(); continue
+            if not fields["Vorname"] and is_firstname(t):
+                fields["Vorname"] = t.title()
+
+    # Wenn Geburtsname identisch mit Vorname (durch OCR-Verwechslung), verwerfen
+    if fields["Geburtsname"] and fields["Vorname"] and fields["Geburtsname"].upper() == fields["Vorname"].upper():
+        fields["Geburtsname"] = None
+
+    # 7) finale Säuberung gegen versehentlich mitgeschleppte Präfixe
+    if fields["Nachname"]:
+        fields["Nachname"] = _strip_ab_prefix(fields["Nachname"]).upper()
+    if fields["Geburtsname"]:
+        fields["Geburtsname"] = _strip_ab_prefix(fields["Geburtsname"]).upper()
+
+    return fields
 
 
-def process_personalausweis(img_path: str):
-    if not os.path.exists(img_path):
-        raise FileNotFoundError(img_path)
-
-    img = cv2.imread(img_path)
-    if img is None:
-        raise ValueError("Bild konnte nicht gelesen werden")
-
-    ocr = get_ocr()
-    t0 = time.time()
-    results, _ = ocr(img)
-    dt = time.time() - t0
-
-    if not results:
-        return {"texts": [], "fields": {}, "runtime": dt}
-
-    texts = [r[1] for r in results if r and len(r) > 1]
-    fields = extract_fields(texts)
-
-    return {
-        "texts": texts,
-        "fields": fields,
-        "runtime": round(dt, 3)
-    }
-
-# ==================== Foto-ROI: deterministisch + Face-Fallback ===============
+# =============================================================================
+#  Hilfsfunktionen: Foto-ROI (deterministisch + Face-Fallback)
+# =============================================================================
 
 def crop_passfoto_roi_from_card(card_bgr: np.ndarray) -> np.ndarray:
     """
-    Schneidet die Passfoto-Zone aus einer bereits auf ID-1 (Vorderseite) gecroppten Karte.
-    Annahmen:
-      - Bild zeigt die Karten-Vorderseite ungefähr gerade (keine starke Perspektive).
-      - Foto liegt links, vertikal etwa mittig.
-    Maße relativ zur Karte (siehe Konstanten oben).
+    Schneidet die Passfoto-Zone anhand der bekannten Relationen.
+    Annahme: Karte ist bereits auf Vorderseite gecroppt/rectified.
     """
     H, W = card_bgr.shape[:2]
-
     w = int(round(W_REL_PHOTO * W))
     h = int(round(H_REL_PHOTO * H))
-    x = int(round(LEFT_REL      * W))
-    y = int(round(TOP_REL       * H))
+    x = int(round(LEFT_REL * W))
+    y = int(round(TOP_REL * H))
 
-    # Begrenzen (falls Rundung minimal übersteht)
     x = max(0, min(x, W - 1))
     y = max(0, min(y, H - 1))
     if x + w > W: w = W - x
@@ -132,12 +278,10 @@ def crop_passfoto_roi_from_card(card_bgr: np.ndarray) -> np.ndarray:
 
     return card_bgr[y:y+h, x:x+w]
 
-
 def crop_passfoto_with_face_fallback(card_bgr: np.ndarray) -> np.ndarray:
     """
-    1) Starte mit deterministischer 35x45-ROI links anhand der bekannten Relationen.
-    2) Falls ein Gesicht links erkannt wird, verschiebe ein 35x45-Fenster so,
-       dass das Gesicht sauber zentriert ist (Größe bleibt 35x45-proportional).
+    1) Deterministische 35x45-ROI links.
+    2) Wenn ein Gesicht links erkannt wird, 35x45-Fenster um das Gesicht legen.
     """
     H, W = card_bgr.shape[:2]
     roi = crop_passfoto_roi_from_card(card_bgr)
@@ -152,34 +296,29 @@ def crop_passfoto_with_face_fallback(card_bgr: np.ndarray) -> np.ndarray:
         if faces is None or len(faces) == 0:
             return roi
 
-        # nur linke Kartenseite berücksichtigen (Foto-Bereich)
         faces_left = [(x, y, w, h) for (x, y, w, h) in faces if (x + w/2) < 0.55 * W]
         if not faces_left:
             return roi
 
-        # größte Box nehmen
         fx, fy, fw, fh = max(faces_left, key=lambda f: f[2]*f[3])
 
-        # Ziel-Rahmen = 35x45-Proportion, um das Gesicht herum
         target_ar = W_REL_PHOTO / H_REL_PHOTO  # 35/45
-        target_h = int(round(1.6 * fh))        # etwas Luft über/unter dem Gesicht
+        target_h = int(round(1.6 * fh))        # etwas Luft oben/unten
         target_w = int(round(target_h * target_ar))
 
         cx = fx + fw // 2
-        cy = fy + int(0.55 * fh)               # minimal unter Mitte (mehr Kinn)
+        cy = fy + int(0.55 * fh)               # etwas unter der Mitte
 
         x1 = int(round(cx - target_w / 2))
         y1 = int(round(cy - target_h / 2))
         x2 = x1 + target_w
         y2 = y1 + target_h
 
-        # Begrenzen auf Kartenfläche
         if x1 < 0: x2 -= x1; x1 = 0
         if y1 < 0: y2 -= y1; y1 = 0
         if x2 > W: x1 -= (x2 - W); x2 = W
         if y2 > H: y1 -= (y2 - H); y2 = H
 
-        # Box wieder auf genaues 35x45-Fenster „snappen“
         h = max(1, y2 - y1)
         w = int(round(h * target_ar))
         x1 = max(0, min(x1, W - w))
@@ -187,16 +326,47 @@ def crop_passfoto_with_face_fallback(card_bgr: np.ndarray) -> np.ndarray:
         return card_bgr[y1:y1+h, x1:x1+w]
 
     except Exception:
-        # bei jedem Fehler beim Erkennen einfach deterministische ROI nehmen
         return roi
 
-# ============================ WebSocket-Wrapper ================================
+
+# =============================================================================
+#  High-Level: Prozess und WebSocket-Wrapper
+# =============================================================================
+
+def process_personalausweis(img_path: str):
+    """
+    Lokaler Test-Helper: Bildpfad → OCR → Felder.
+    """
+    if not os.path.exists(img_path):
+        raise FileNotFoundError(img_path)
+
+    img = cv2.imread(img_path)
+    if img is None:
+        raise ValueError("Bild konnte nicht gelesen werden")
+
+    ocr = get_ocr()
+    t0 = time.time()
+    results, _ = ocr(img)  # RapidOCR -> [(pts, text, score), ...]
+    dt = time.time() - t0
+
+    if not results:
+        return {"texts": [], "fields": {}, "runtime": dt}
+
+    fields = extract_fields(results)
+    texts = [r[1] for r in results if r and len(r) > 1]
+
+    return {
+        "texts": texts,
+        "fields": fields,
+        "runtime": round(dt, 3)
+    }
+
 
 class personalausweis_ocr:
     """
-    Wrapper-Klasse, die die erwartete API bereitstellt:
-    - extract_fields(bgr_image) -> (fields: Dict, face_b64: str)
-    Nutzt intern RapidOCR und die vorhandene Feldextraktion.
+    Wrapper-Klasse für den bestehenden Codepfad:
+    - extract_fields(bgr_image) -> (fields_ui: Dict, face_b64: str)
+    Nutzt RapidOCR + obige Feldextraktion.
     """
 
     def __init__(self):
@@ -206,29 +376,30 @@ class personalausweis_ocr:
         if bgr_image is None or not hasattr(bgr_image, "shape"):
             raise ValueError("invalid_image")
 
-        # OCR ausführen
-        t0 = time.time()
-        results, _ = self._ocr(bgr_image)
-        _ = time.time() - t0  # Laufzeit optional
+        # OCR
+        _t0 = time.time()
+        results, _ = self._ocr(bgr_image)  # [(pts, text, score), ...]
+        _ = time.time() - _t0
 
-        texts = [r[1] for r in (results or []) if r and len(r) > 1]
-        fields = extract_fields(texts)
+        # Strukturierte Felder
+        fields_struct = extract_fields(results)
 
-        # Auf Frontend-IDs mappen (snake_case, siehe frontend/index.html)
+        # Mapping für Frontend-Keys (snake_case)
         fields_ui = {
-            "nachname": fields.get("Nachname"),
-            "vornamen": fields.get("Vorname"),
-            "geburtsdatum": fields.get("Geburtsdatum"),
-            "geburtsort": fields.get("Ausstellungsort"),
-            "ausweisnummer": fields.get("Ausweisnummer"),
-            "gueltig_bis": fields.get("Ablaufdatum"),
-            "staatsangehoerigkeit": fields.get("Staatsangehörigkeit"),
+            "nachname": fields_struct.get("Nachname"),
+            "geburtsname": fields_struct.get("Geburtsname"),   # NEU
+            "vornamen": fields_struct.get("Vorname"),
+            "geburtsdatum": fields_struct.get("Geburtsdatum"),
+            "geburtsort": fields_struct.get("Geburtsort"),
+            "ausweisnummer": fields_struct.get("Ausweisnummer"),
+            "gueltig_bis": fields_struct.get("Ablaufdatum"),
+            "staatsangehoerigkeit": fields_struct.get("Staatsangehörigkeit"),
         }
 
-        # --- Foto exakt croppen (deterministisch + Face-Fallback) -------------
+        # Passfoto croppen (deterministisch + Face-Fallback)
         face = crop_passfoto_with_face_fallback(bgr_image)
         if face is None or face.size == 0:
-            face = bgr_image  # äußerst unwahrscheinlicher Fallback
+            face = bgr_image
 
         ok, buf = cv2.imencode(".jpg", face)
         face_b64 = ""
@@ -238,12 +409,18 @@ class personalausweis_ocr:
         return fields_ui, face_b64
 
 
+# =============================================================================
+#  Manuelle Schnellprüfung
+# =============================================================================
 if __name__ == "__main__":
-    # Lokaler Test
+    # Beispielaufruf: Pfad anpassen
     test_path = "backend/ocr/test_images/test_text.jpg"
-    res = process_personalausweis(test_path)
-    print("⏱ Dauer:", res["runtime"], "s")
-    print("✅ Erkannte Texte:", len(res["texts"]))
-    print("📋 Extrahierte Felder:")
-    for k, v in res["fields"].items():
-        print(f"  {k}: {v}")
+    if os.path.exists(test_path):
+        res = process_personalausweis(test_path)
+        print("⏱ Dauer:", res["runtime"], "s")
+        print("✅ Erkannte Texte:", len(res["texts"]))
+        print("📋 Extrahierte Felder:")
+        for k, v in res["fields"].items():
+            print(f"  {k}: {v}")
+    else:
+        print("⚠️ Testbild nicht gefunden:", test_path)

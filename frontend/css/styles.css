@@ -510,3 +510,10 @@ progress::-moz-progress-bar{
 @media (prefers-reduced-motion: reduce){
   *{ animation: none !important; transition: none !important; }
 }
+
+.capture-dark, .capture-dark * { cursor: none !important; }
+.capture-dark body { background:#000 !important; }
+.capture-dark #app, .capture-dark .page { background:#000 !important; }
+.capture-dark .overlay, .capture-dark .hud {
+  background: transparent !important; color:#9aa4af !important;
+}
