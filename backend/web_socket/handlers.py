@@ -1,4 +1,5 @@
 import asyncio, base64, json, logging, os, time
+import cv2
 import numpy as np
 from fastapi import APIRouter, Body, WebSocket, WebSocketDisconnect
 from numpy.linalg import norm
